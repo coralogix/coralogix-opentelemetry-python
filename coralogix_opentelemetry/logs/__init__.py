@@ -1,6 +1,3 @@
-from coralogix_opentelemetry.logs.context_lines_processor import (
-    ATTR_EXCEPTION_CONTEXT_LINES,
-    ContextLinesProcessor,
-)
+from coralogix_opentelemetry.logs.logger import CxLogger, cx_logger
 
-__all__ = ["ATTR_EXCEPTION_CONTEXT_LINES", "ContextLinesProcessor"]
+__all__ = ["CxLogger", "cx_logger"]

@@ -9,9 +9,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: [3.8]
+        opentelemetry-sdk: ["1.21", latest]
         poetry-version: [1.7.0]
         os: [ubuntu-latest]
+        include:
+          - opentelemetry-sdk: "1.21"
+            python-version: "3.8"
+          - opentelemetry-sdk: latest
+            python-version: "3.12"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v2
@@ -24,6 +29,11 @@ jobs:
           poetry-version: ${{ matrix.poetry-version }}
       - name: Install dependencies
         run: poetry install
+      - name: Upgrade OpenTelemetry to the latest release
+        if: matrix.opentelemetry-sdk == 'latest'
+        run: poetry run pip install --upgrade opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+      - name: Show OpenTelemetry versions
+        run: poetry run pip show opentelemetry-sdk opentelemetry-exporter-otlp-proto-http | grep -E '^(Name|Version):'
       - name: Run tests
         run: poetry run pytest
   code-quality:
