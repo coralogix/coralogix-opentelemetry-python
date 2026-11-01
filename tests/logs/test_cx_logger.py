@@ -26,6 +26,16 @@ class DeadlockError(Exception):
     pass
 
 
+class UnprintableError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no str")
+
+
+class Unprintable:
+    def __str__(self) -> str:
+        raise RuntimeError("no str")
+
+
 class Receiver:
     """An OTLP http/protobuf logs receiver on a local port."""
 
@@ -117,6 +127,10 @@ def caught(raiser: Any) -> BaseException:
     raise AssertionError("did not raise")
 
 
+def raise_(exc: BaseException) -> None:
+    raise exc
+
+
 def raise_value_error() -> None:
     raise ValueError("bad order")
 
@@ -199,10 +213,13 @@ def test_exports_an_error_record_to_the_errors_endpoint(
 def test_raised_exception_keeps_its_own_traceback(
     logger: CxLogger, receiver: Receiver
 ) -> None:
-    exported = capture(logger, receiver, caught(raise_deadlock))
+    exc = caught(raise_deadlock)
+
+    exported = capture(logger, receiver, exc)
 
     frames = frames_of(exported.attributes["exception.stacktrace"])
     assert frames[-1] == (__file__, "raise_deadlock")
+    assert exc.__traceback__ is not None
 
 
 @pytest.mark.parametrize(
@@ -236,9 +253,10 @@ def test_maps_exception_type_and_message(
 def test_never_raised_exception_gets_the_caller_frames(
     logger: CxLogger, receiver: Receiver
 ) -> None:
+    exc = ValueError("bad order")
     logger.init(endpoint=receiver.url)
 
-    logger.capture_exception(ValueError("bad order"))
+    logger.capture_exception(exc)
     logger.flush()
 
     exported = only_record(receiver)
@@ -250,6 +268,7 @@ def test_never_raised_exception_gets_the_caller_frames(
         "test_never_raised_exception_gets_the_caller_frames",
     )
     assert CONTEXT_LINES in exported.attributes
+    assert exc.__traceback__ is None
 
 
 @pytest.mark.parametrize(
@@ -275,6 +294,44 @@ def test_non_exception_value_becomes_an_exception_with_caller_frames(
         "test_non_exception_value_becomes_an_exception_with_caller_frames",
     )
     assert set(exported.attributes) == EXCEPTION_KEYS | {CONTEXT_LINES}
+
+
+def test_value_whose_str_raises_is_captured_as_an_exception(
+    logger: CxLogger, receiver: Receiver
+) -> None:
+    value = Unprintable()
+
+    exported = capture(logger, receiver, value)
+
+    assert exported.attributes["exception.type"] == "Exception"
+    assert exported.attributes["exception.message"] == object.__repr__(value)
+
+
+def test_capture_that_fails_does_not_raise_and_warns_once(
+    logger: CxLogger, receiver: Receiver
+) -> None:
+    logger.init(endpoint=receiver.url)
+
+    with pytest.warns(
+        UserWarning, match="cx_logger failed to capture an exception"
+    ) as caught_warnings:
+        logger.capture_exception(caught(lambda: raise_(UnprintableError())))
+        logger.capture_exception(UnprintableError())
+    logger.flush()
+
+    assert len(caught_warnings) == 1
+    assert record_count(receiver) == 0
+
+
+def test_capture_failure_warns_even_after_a_before_init_warning(
+    logger: CxLogger, receiver: Receiver
+) -> None:
+    with pytest.warns(UserWarning, match="before init"):
+        logger.capture_exception(UnprintableError())
+    logger.init(endpoint=receiver.url)
+
+    with pytest.warns(UserWarning, match="failed to capture"):
+        logger.capture_exception(UnprintableError())
 
 
 def test_user_attributes_override_the_exception_mapping(

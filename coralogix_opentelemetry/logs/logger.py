@@ -47,6 +47,7 @@ class CxLogger:
         self._provider: Optional[LoggerProvider] = None
         self._emit: Optional[_Emit] = None
         self._warned_before_init = False
+        self._warned_capture_failed = False
 
     def init(
         self, endpoint: Optional[str] = None, capture_source: Optional[bool] = None
@@ -73,7 +74,10 @@ class CxLogger:
         if self._emit is None:
             self._warn_before_init()
             return
-        self._emit(_as_exception_with_traceback(exc), dict(attributes or {}))
+        try:
+            _capture(self._emit, exc, dict(attributes or {}))
+        except Exception as error:
+            self._warn_capture_failed(error)
 
     def flush(self) -> None:
         if self._provider is None:
@@ -86,6 +90,16 @@ class CxLogger:
             self._warn_before_init()
             return
         self._provider.shutdown()  # type: ignore[no-untyped-call]
+
+    def _warn_capture_failed(self, error: Exception) -> None:
+        if self._warned_capture_failed:
+            return
+        self._warned_capture_failed = True
+        warnings.warn(
+            "cx_logger failed to capture an exception: "
+            f"{type(error).__qualname__}: {_safe_str(error)}",
+            stacklevel=3,
+        )
 
     def _warn_before_init(self) -> None:
         if self._warned_before_init:
@@ -106,11 +120,28 @@ def _warn_if_service_unnamed(resource: Resource) -> None:
         )
 
 
-def _as_exception_with_traceback(value: object) -> BaseException:
-    exc = value if isinstance(value, BaseException) else Exception(str(value))
-    if exc.__traceback__ is None:
-        exc = exc.with_traceback(_caller_traceback())
-    return exc
+def _capture(emit: _Emit, value: object, attributes: Dict[str, Any]) -> None:
+    exc = value if isinstance(value, BaseException) else Exception(_safe_str(value))
+    if exc.__traceback__ is not None:
+        emit(exc, attributes)
+        return
+    exc.__traceback__ = _caller_traceback()
+    try:
+        emit(exc, attributes)
+    finally:
+        # A later raise would append its frames to ours; emit has already copied the stacktrace
+        exc.__traceback__ = None
+
+
+def _safe_str(value: object) -> str:
+    try:
+        return str(value)
+    except Exception:
+        pass
+    try:
+        return object.__repr__(value)
+    except Exception:
+        return "<unprintable object>"
 
 
 def _caller_traceback() -> Optional[types.TracebackType]:
