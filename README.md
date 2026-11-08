@@ -70,3 +70,85 @@ wins over the root’s final span name.
 Self-duration is the span’s wall duration minus time covered by direct children.
 Child intervals are clamped to the parent and merged so overlapping children are
 not double-subtracted.
+
+## Capturing exceptions with cx_logger
+
+`cx_logger` sends caught exceptions to Coralogix Error Tracking. Each capture is exported as one OpenTelemetry log record with:
+
+- severity `ERROR`;
+- the semantic-convention attributes `exception.type`, `exception.message` and `exception.stacktrace`, and the exception message as the body;
+- the source lines around each in-app frame (`cx.exception.context_lines`);
+- your service's resource and the active trace and span ids.
+
+It owns its own `LoggerProvider` and exports over OTLP http/protobuf to the collector's errors endpoint. It does not register anything on the global logger provider and does not install crash handlers.
+
+```python
+from coralogix_opentelemetry.logs import cx_logger
+
+cx_logger.init()  # once, at startup, next to your tracing setup
+
+try:
+    charge(order)
+except PaymentError as err:
+    cx_logger.capture_exception(err, {"order.id": order.id})
+```
+
+### Options
+
+| Option | Env var | Default | Meaning |
+|---|---|---|---|
+| `endpoint` | `CX_LOGGER_ENDPOINT` | `http://localhost:4320/v1/errors` | Full URL of the collector's errors endpoint, used as-is |
+| `capture_source` | `CX_LOGGER_CAPTURE_SOURCE` (`true` / `false`) | `true` | Attach the source lines around each in-app frame |
+
+A value passed to `init` wins over the env var. The env var applies only when the option is omitted.
+
+In Kubernetes, point each pod at the collector agent on its node:
+
+```yaml
+env:
+  - name: NODE_IP
+    valueFrom:
+      fieldRef:
+        fieldPath: status.hostIP
+  - name: CX_LOGGER_ENDPOINT
+    value: http://$(NODE_IP):4320/v1/errors
+  - name: OTEL_SERVICE_NAME
+    value: checkout
+```
+
+The resource is detected the standard OpenTelemetry way (`OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`). Errors are grouped per `service.name`, so `init` warns when it resolves to `unknown_service`.
+
+### What gets captured
+
+- A raised exception is reported with its own traceback.
+- An exception that was never raised (`cx_logger.capture_exception(ValueError("bad order"))`) gets the caller's stack.
+- Any other value becomes `Exception(str(value))` with the caller's stack. Note that `str()` of a dict includes its values.
+- `exception.type` is the module-qualified class name, for example `billing.PaymentError`; builtins keep the bare name, for example `ValueError`. It is the same on every supported SDK version (opentelemetry-sdk 1.21+).
+- Attributes passed to `capture_exception` override the `exception.*` attributes, for example to set `exception.type` for one call.
+
+### Lifecycle
+
+- `init` must be called once. A second call warns and is ignored.
+- Calls made before `init` do nothing and warn once.
+- Pending records are exported when the interpreter exits. Call `cx_logger.flush()` to export them now, for example before a fatal exit, and `cx_logger.shutdown()` to stop the logger.
+
+### Source context
+
+With `capture_source` on, cx_logger reads the source files of the in-app frames and sends up to 7 lines before and after each frame **out of the process**, with every error. Set `capture_source=False` or `CX_LOGGER_CAPTURE_SOURCE=false` if your source code must not leave the host.
+
+`cx.exception.context_lines` is a JSON array with one element per frame:
+
+```json
+{
+  "index": 0,
+  "filename": "/app/handler.py",
+  "function": "handle",
+  "lineno": 42,
+  "in_app": true,
+  "pre_context": ["..."],
+  "context_line": "    raise ValueError(reason)",
+  "post_context": ["..."]
+}
+```
+
+`index` is the frame's 0-based position among all `File "...", line N` lines of the stacktrace, including third-party frames and chained exceptions. Only absolute paths outside `site-packages` / `dist-packages` are kept, files over 1 MiB are skipped, and lines over 150 characters end in `{snip}`. At most 50 frames and 32 KiB are sent; when the limit is hit the outermost frames are dropped first.
