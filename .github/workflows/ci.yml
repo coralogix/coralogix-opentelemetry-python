@@ -11,7 +11,7 @@ jobs:
       matrix:
         opentelemetry-sdk: ["1.21", latest]
         poetry-version: [1.7.0]
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
         include:
           - opentelemetry-sdk: "1.21"
             python-version: "3.8"
@@ -42,7 +42,7 @@ jobs:
       matrix:
         python-version: [3.8]
         poetry-version: [1.7.0]
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v2
